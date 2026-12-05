@@ -30,6 +30,7 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/ronaknnathani/numacheck
+          flavor: latest=false
           tags: |
             type=ref,event=tag
             type=ref,event=pr

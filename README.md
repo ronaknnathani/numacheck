@@ -22,7 +22,7 @@ Container images for linux/amd64 and linux/arm64 are published to GHCR on every 
 docker pull ghcr.io/ronaknnathani/numacheck:<version>
 ```
 
-To build an image locally, run `make image` (override with `VERSION=` and `IMAGE=`). The image is distroless and contains only `numacheck`. It does not include `crictl` or `nvidia-smi`, so `-pod` and GPU UUID lookup need those tools on the host.
+To build an image locally, run `make image` (override with `VERSION=` and `IMAGE=`). The image is distroless and contains only `numacheck`. It does not include `crictl` or `nvidia-smi`, so `-pod` and GPU UUID lookup require running numacheck directly on the host where those tools are installed.
 
 ## Usage
 
