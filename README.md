@@ -42,6 +42,13 @@ numacheck -pod <pod> -container <container>
 
 ![Container analysis](images/pod.png)
 
+**Debug logging** goes to stderr; `-debug` is an alias for `-log-level=debug`:
+
+```
+numacheck -pid <PID> -log-level=debug   # debug, info, warn, error (default: no log output)
+numacheck -pid <PID> -debug
+```
+
 **JSON output** for scripting and automation:
 
 ```

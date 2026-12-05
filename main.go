@@ -27,6 +27,7 @@ type config struct {
 	container  string
 	topoOnly   bool
 	debug      bool
+	logLevel   logLevelFlag
 	jsonOut    bool
 	cpuManager string
 }
@@ -48,7 +49,8 @@ func main() {
 	flag.StringVar(&cfg.pod, "pod", "", "pod name (requires -container)")
 	flag.StringVar(&cfg.container, "container", "", "container name (requires -pod)")
 	flag.BoolVar(&cfg.topoOnly, "topo", false, "machine topology only (no PID required)")
-	flag.BoolVar(&cfg.debug, "debug", false, "enable debug logging")
+	flag.BoolVar(&cfg.debug, "debug", false, "alias for -log-level=debug")
+	flag.Var(&cfg.logLevel, "log-level", "log level: debug, info, warn, error (default: no log output)")
 	flag.BoolVar(&cfg.jsonOut, "json", false, "output in JSON format")
 	flag.StringVar(&cfg.cpuManager, "cpumanager", "", "path to kubelet cpu_manager_state file")
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
@@ -74,11 +76,11 @@ Examples:
 		return
 	}
 
-	if cfg.debug {
-		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	} else {
-		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError + 1})))
+	level, err := resolveLogLevel(cfg.debug, cfg.logLevel.level)
+	if err != nil {
+		fatalf("%v", err)
 	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 
 	if flag.NArg() > 0 {
 		fatalf("unexpected arguments: %s", strings.Join(flag.Args(), " "))

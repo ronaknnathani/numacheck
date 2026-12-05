@@ -34,7 +34,8 @@ go test -cover ./...
 numacheck -topo                                    # machine topology only (no PID)
 numacheck -pid <PID>                               # process NUMA analysis
 numacheck -pod <pod-name> -container <container-name>
-numacheck -pid <PID> -debug                        # with debug logging
+numacheck -pid <PID> -debug                        # with debug logging (alias for -log-level=debug)
+numacheck -pid <PID> -log-level=info               # log level: debug, info, warn, error (default: quiet)
 numacheck -topo -cpumanager /var/lib/kubelet/cpu_manager_state  # CPU manager assignments
 numacheck -pid <PID> -cpumanager /var/lib/kubelet/cpu_manager_state
 ```
@@ -55,6 +56,7 @@ Single package (`package main`), split across files by concern:
 | `topology.go` | Data assembly, GPU discovery (2-phase: PCI + nvidia-smi) |
 | `display.go` | Grid rendering, ANSI colors, formatting |
 | `parse.go` | CPU list parsing, PCI ID normalization |
+| `logging.go` | `-log-level` parsing and `-debug` alias resolution |
 
 ### Testability
 
