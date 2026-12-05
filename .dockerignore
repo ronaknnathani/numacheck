@@ -1,0 +1,9 @@
+.git
+.github
+.worktrees
+docs
+images
+*.md
+numacheck
+Dockerfile
+.dockerignore
