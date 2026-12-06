@@ -16,6 +16,14 @@ GOOS=linux go build -o numacheck .
 
 Copy the binary to your target node. No external dependencies for core analysis -- it reads `/sys` and `/proc` directly.
 
+Container images for linux/amd64 and linux/arm64 are published to GHCR on every `v*` tag:
+
+```
+docker pull ghcr.io/ronaknnathani/numacheck:<version>
+```
+
+To build an image locally, run `make image` (override with `VERSION=` and `IMAGE=`). The image is distroless and contains only `numacheck`. It does not include `crictl` or `nvidia-smi`, so `-pod` and GPU UUID lookup require running numacheck directly on the host where those tools are installed.
+
 ## Usage
 
 **See the machine topology** (no PID needed):
