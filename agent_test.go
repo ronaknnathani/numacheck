@@ -179,3 +179,71 @@ func TestSysfsScan(t *testing.T) {
 		t.Errorf("sysfsScan(empty tree) = (%q, %v), want (\"sysfs\", error containing %q)", src, err, empty)
 	}
 }
+
+// signalingScan returns a successful scanFunc that sends on calls each time it runs.
+func signalingScan(calls chan<- struct{}) scanFunc {
+	return func(context.Context) (string, error) {
+		calls <- struct{}{}
+		return "", nil
+	}
+}
+
+// waitScans waits up to 1s for n sends on calls.
+func waitScans(t *testing.T, calls <-chan struct{}, n int) {
+	t.Helper()
+	for i := range n {
+		select {
+		case <-calls:
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for scan %d of %d", i+1, n)
+		}
+	}
+}
+
+func TestAgentRunFirstScanImmediate(t *testing.T) {
+	calls := make(chan struct{}, 10)
+	a := newTestAgent(t, signalingScan(calls), nil) // interval 1h
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.run(ctx); close(done) }()
+
+	waitScans(t, calls, 1)
+	cancel()
+	<-done
+	if len(calls) != 0 {
+		t.Errorf("got %d extra scans, want 0", len(calls))
+	}
+}
+
+func TestAgentRunRepeats(t *testing.T) {
+	calls := make(chan struct{}, 100)
+	a := newTestAgent(t, signalingScan(calls), nil)
+	a.interval = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go a.run(ctx)
+
+	waitScans(t, calls, 2)
+}
+
+func TestAgentRunStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	a := newTestAgent(t, func(context.Context) (string, error) {
+		calls++
+		cancel()
+		return "", nil
+	}, nil)
+	a.interval = time.Millisecond
+	done := make(chan struct{})
+	go func() { a.run(ctx); close(done) }()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("run did not return within 1s of cancellation")
+	}
+	if calls != 1 {
+		t.Errorf("scan calls = %d, want 1", calls)
+	}
+}

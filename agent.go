@@ -85,6 +85,20 @@ func (a *agent) scanOnce(ctx context.Context) {
 	a.log.Debug("scan finished", "duration", time.Since(start))
 }
 
+// run scans immediately and then every interval until ctx is done. No scan starts after ctx is
+// cancelled, even if a tick races with the cancellation.
+func (a *agent) run(ctx context.Context) {
+	ticker := time.NewTicker(a.interval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		a.scanOnce(ctx)
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+}
+
 // sysfsScan returns the w2 scan: reading NUMA topology through fs, whose /sys is relocated
 // to root.
 func sysfsScan(fs FileSystem, root string) scanFunc {
