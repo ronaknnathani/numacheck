@@ -7,12 +7,18 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	dto "github.com/prometheus/client_model/go"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 )
 
 // fixedNow is the injected clock for agent tests.
@@ -245,5 +251,115 @@ func TestAgentRunStopsOnCancel(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Errorf("scan calls = %d, want 1", calls)
+	}
+}
+
+// get serves a GET of path from h and returns the response.
+func get(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	return rec
+}
+
+// scrapeFamilies GETs /metrics, parses it as Prometheus text, and returns the numacheck_*
+// families.
+func scrapeFamilies(t *testing.T, h http.Handler) map[string]*dto.MetricFamily {
+	t.Helper()
+	rec := get(t, h, "/metrics")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/metrics status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Fatalf("/metrics Content-Type = %q, want text/plain prefix", ct)
+	}
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	mfs, err := parser.TextToMetricFamilies(rec.Body)
+	if err != nil {
+		t.Fatalf("parsing /metrics: %v", err)
+	}
+	out := map[string]*dto.MetricFamily{}
+	for name, mf := range mfs {
+		if strings.HasPrefix(name, "numacheck_") {
+			out[name] = mf
+		}
+	}
+	return out
+}
+
+func sortedFamilyNames(fams map[string]*dto.MetricFamily) []string {
+	return slices.Sorted(maps.Keys(fams))
+}
+
+func TestAgentHandlerHealthz(t *testing.T) {
+	a := newTestAgent(t, (&scriptedScan{}).scan, nil)
+	if rec := get(t, a.handler(), "/healthz"); rec.Code != http.StatusOK {
+		t.Errorf("/healthz status = %d, want 200", rec.Code)
+	}
+}
+
+func TestAgentHandlerReadyz(t *testing.T) {
+	a := newTestAgent(t, (&scriptedScan{results: []error{errors.New("boom"), nil, errors.New("boom")}}).scan, nil)
+	h := a.handler()
+
+	if rec := get(t, h, "/readyz"); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("/readyz before any scan = %d, want 503", rec.Code)
+	}
+	want := []int{http.StatusServiceUnavailable, http.StatusOK, http.StatusOK} // fail, succeed, fail
+	var got []int
+	for range want {
+		a.scanOnce(context.Background())
+		got = append(got, get(t, h, "/readyz").Code)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("/readyz after each scan = %v, want %v", got, want)
+	}
+}
+
+func TestAgentHandlerMetrics(t *testing.T) {
+	scan := &scriptedScan{results: []error{nil}}
+	a := newTestAgent(t, scan.scan, nil)
+	h := a.handler()
+
+	if got, want := sortedFamilyNames(scrapeFamilies(t, h)), []string{scanErrorsName}; !slices.Equal(got, want) {
+		t.Errorf("families before success = %v, want %v", got, want)
+	}
+
+	a.scanOnce(context.Background())
+	fams := scrapeFamilies(t, h)
+	if got, want := sortedFamilyNames(fams), []string{lastSuccessName, scanErrorsName}; !slices.Equal(got, want) {
+		t.Errorf("families after success = %v, want %v", got, want)
+	}
+	ts := fams[lastSuccessName]
+	if ts.GetType() != dto.MetricType_GAUGE || len(ts.GetMetric()) != 1 {
+		t.Fatalf("%s = %v, want one GAUGE series", lastSuccessName, ts)
+	}
+	if l := ts.GetMetric()[0].GetLabel(); len(l) != 1 || l[0].GetName() != "node" {
+		t.Errorf("%s labels = %v, want exactly {node}", lastSuccessName, l)
+	}
+	want := map[string]float64{"cri": 0, "cgroup": 0, "podresources": 0, "sysfs": 0}
+	if got := scanErrorValues(t, fams[scanErrorsName]); !reflect.DeepEqual(got, want) {
+		t.Errorf("scan errors = %v, want %v", got, want)
+	}
+}
+
+func TestAgentHandlerScrapesDoNotScan(t *testing.T) {
+	scan := &scriptedScan{results: []error{nil}}
+	a := newTestAgent(t, scan.scan, nil)
+	h := a.handler()
+	a.scanOnce(context.Background())
+
+	for range 5 {
+		scrapeFamilies(t, h)
+	}
+	if scan.calls != 1 {
+		t.Errorf("scan calls = %d, want 1", scan.calls)
+	}
+}
+
+func TestAgentHandlerUnknownPath(t *testing.T) {
+	a := newTestAgent(t, (&scriptedScan{}).scan, nil)
+	if rec := get(t, a.handler(), "/nope"); rec.Code != http.StatusNotFound {
+		t.Errorf("/nope status = %d, want 404", rec.Code)
 	}
 }
