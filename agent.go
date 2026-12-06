@@ -1,0 +1,97 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync/atomic"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+)
+
+// scanFunc runs one node scan. On failure it returns the data source that failed (one of
+// scanSources) and the error.
+type scanFunc func(ctx context.Context) (failedSource string, err error)
+
+// scanSources are the source label values of numacheck_scan_errors_total.
+var scanSources = []string{"cri", "cgroup", "podresources", "sysfs"}
+
+// agent runs periodic scans and exposes their outcome as Prometheus metrics.
+type agent struct {
+	scan        scanFunc
+	interval    time.Duration
+	now         func() time.Time
+	log         *slog.Logger
+	registry    *prometheus.Registry
+	node        string
+	scanErrors  *prometheus.CounterVec
+	lastSuccess *prometheus.GaugeVec
+	// ready is set after the first successful scan and never cleared.
+	ready atomic.Bool
+}
+
+// newAgent returns an agent for nodeName that runs scan every interval and timestamps
+// successful scans with now.
+func newAgent(nodeName string, interval time.Duration, scan scanFunc, now func() time.Time, log *slog.Logger) *agent {
+	a := &agent{
+		scan:     scan,
+		interval: interval,
+		now:      now,
+		log:      log,
+		registry: prometheus.NewRegistry(),
+		node:     nodeName,
+		scanErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "numacheck_scan_errors_total",
+			Help: "Scan failures, by the data source that failed.",
+		}, []string{"node", "source"}),
+		lastSuccess: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "numacheck_last_successful_scan_timestamp_seconds",
+			Help: "Unix time of the last fully successful scan.",
+		}, []string{"node"}),
+	}
+	// Pre-create every source series so all four are exported at 0 from startup.
+	for _, s := range scanSources {
+		a.scanErrors.WithLabelValues(nodeName, s)
+	}
+	a.registry.MustRegister(
+		a.scanErrors,
+		a.lastSuccess,
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+	)
+	return a
+}
+
+// scanOnce runs one scan and records its outcome. A scan interrupted by ctx cancellation
+// (shutdown) is not counted as a source failure.
+func (a *agent) scanOnce(ctx context.Context) {
+	a.log.Debug("scan started")
+	start := time.Now()
+	src, err := a.scan(ctx)
+	if ctx.Err() != nil {
+		a.log.Debug("scan cancelled")
+		return
+	}
+	if err != nil {
+		a.scanErrors.WithLabelValues(a.node, src).Inc()
+		a.log.Error("scan failed", "source", src, "error", err)
+		return
+	}
+	t := a.now()
+	a.lastSuccess.WithLabelValues(a.node).Set(float64(t.UnixNano()) / 1e9)
+	a.ready.Store(true)
+	a.log.Debug("scan finished", "duration", time.Since(start))
+}
+
+// sysfsScan returns the w2 scan: reading NUMA topology through fs, whose /sys is relocated
+// to root.
+func sysfsScan(fs FileSystem, root string) scanFunc {
+	return func(ctx context.Context) (string, error) {
+		if _, err := buildNUMAMap(fs); err != nil {
+			return "sysfs", fmt.Errorf("reading NUMA topology under %s: %w", root, err)
+		}
+		return "", nil
+	}
+}
