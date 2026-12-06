@@ -1,14 +1,20 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"strings"
 	"time"
 )
+
+// shutdownTimeout bounds how long in-flight HTTP requests may take to drain on shutdown.
+const shutdownTimeout = 10 * time.Second
 
 // serveConfig is the validated configuration of numacheck serve.
 type serveConfig struct {
@@ -86,4 +92,39 @@ func newLogger(w io.Writer, format string, level slog.Level) *slog.Logger {
 		return slog.New(slog.NewJSONHandler(w, opts))
 	}
 	return slog.New(slog.NewTextHandler(w, opts))
+}
+
+// runServe serves a's HTTP endpoints on ln and runs its scan loop until ctx is done, then stops
+// scanning and drains the HTTP server. It also returns if the HTTP server fails.
+func runServe(ctx context.Context, ln net.Listener, a *agent, log *slog.Logger) error {
+	addr := ln.Addr().String()
+	srv := &http.Server{Handler: a.handler(), ReadHeaderTimeout: 10 * time.Second}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(ln) }()
+
+	loopCtx, cancelLoop := context.WithCancel(ctx)
+	defer cancelLoop()
+	loopDone := make(chan struct{})
+	go func() {
+		a.run(loopCtx)
+		close(loopDone)
+	}()
+	log.Info("serving", "address", addr)
+
+	select {
+	case <-ctx.Done():
+		cancelLoop()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		err := srv.Shutdown(shutdownCtx)
+		<-loopDone
+		if err != nil {
+			return fmt.Errorf("shutting down HTTP server on %s: %w", addr, err)
+		}
+		return nil
+	case err := <-serveErr:
+		cancelLoop()
+		<-loopDone
+		return fmt.Errorf("serving HTTP on %s: %w", addr, err)
+	}
 }

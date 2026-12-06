@@ -2,11 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -158,5 +163,69 @@ func TestNewLogger(t *testing.T) {
 	newLogger(&buf, "text", slog.LevelInfo).Info("hello")
 	if !strings.Contains(buf.String(), "level=INFO msg=hello") {
 		t.Errorf("text output = %q, want level=INFO msg=hello", buf.String())
+	}
+}
+
+// listenLocal returns a listener on an ephemeral loopback port.
+func listenLocal(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listening on 127.0.0.1:0: %v", err)
+	}
+	return ln
+}
+
+func TestRunServeGracefulShutdown(t *testing.T) {
+	var calls atomic.Int32
+	scan := func(context.Context) (string, error) { calls.Add(1); return "", nil }
+	a := newAgent("n1", 10*time.Millisecond, scan, time.Now, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ln := listenLocal(t)
+	addr := ln.Addr().String()
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- runServe(ctx, ln, a, a.log) }()
+
+	resp, err := http.Get("http://" + addr + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatalf("closing /healthz body: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("/healthz status = %d, want 200", resp.StatusCode)
+	}
+
+	cancel()
+	select {
+	case err := <-errc:
+		if err != nil {
+			t.Fatalf("runServe = %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runServe did not return within 2s of cancellation")
+	}
+	scansAtReturn := calls.Load()
+	time.Sleep(30 * time.Millisecond) // three scan intervals
+	if got := calls.Load(); got != scansAtReturn {
+		t.Errorf("scans after runServe returned: %d, want %d", got, scansAtReturn)
+	}
+	if conn, err := net.Dial("tcp", addr); err == nil {
+		conn.Close()
+		t.Errorf("dialing %s after shutdown succeeded, want connection refused", addr)
+	}
+}
+
+func TestRunServeListenerError(t *testing.T) {
+	a := newTestAgent(t, (&scriptedScan{results: []error{nil}}).scan, nil)
+	ln := listenLocal(t)
+	if err := ln.Close(); err != nil {
+		t.Fatalf("closing listener: %v", err)
+	}
+
+	err := runServe(context.Background(), ln, a, a.log)
+	if err == nil || !strings.Contains(err.Error(), "serving HTTP on") {
+		t.Errorf("runServe = %v, want error containing %q", err, "serving HTTP on")
 	}
 }
