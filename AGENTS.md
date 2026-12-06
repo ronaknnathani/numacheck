@@ -38,6 +38,8 @@ numacheck -pid <PID> -debug                        # with debug logging (alias f
 numacheck -pid <PID> -log-level=info               # log level: debug, info, warn, error (default: quiet)
 numacheck -topo -cpumanager /var/lib/kubelet/cpu_manager_state  # CPU manager assignments
 numacheck -pid <PID> -cpumanager /var/lib/kubelet/cpu_manager_state
+numacheck serve -node-name=<node>                  # node agent: Prometheus /metrics, /healthz, /readyz
+numacheck serve -h                                 # serve flags and defaults
 ```
 
 ## Architecture
@@ -57,6 +59,9 @@ Single package (`package main`), split across files by concern:
 | `display.go` | Grid rendering, ANSI colors, formatting |
 | `parse.go` | CPU list parsing, PCI ID normalization |
 | `logging.go` | `-log-level` parsing and `-debug` alias resolution |
+| `serve.go` | `numacheck serve`: flag parsing, logger, HTTP server lifecycle, graceful shutdown |
+| `agent.go` | Agent scan loop, self-health metrics, `/metrics` `/healthz` `/readyz` handler |
+| `rootfs.go` | `sysRootFS`: serves `/sys/...` paths from `-sysfs-root` |
 
 ### Testability
 
@@ -76,6 +81,8 @@ Functions accept `FileSystem` and `CommandRunner` interfaces instead of calling 
 | GPU NUMA node | `/sys/bus/pci/devices/<pciID>/numa_node` |
 | Container PID | `crictl` (only with `-pod`/`-container` flags) |
 | CPU manager state | `{kubelet-root}/cpu_manager_state` (only with `-cpumanager` flag) |
+
+Under `numacheck serve`, `/sys` paths are read relative to `-sysfs-root` via `sysRootFS`.
 
 ### Output modes
 
