@@ -229,3 +229,44 @@ func TestRunServeListenerError(t *testing.T) {
 		t.Errorf("runServe = %v, want error containing %q", err, "serving HTTP on")
 	}
 }
+
+// runServeMain calls serveMain in process with NODE_NAME unset and returns its exit code and
+// stderr. It restores the default slog logger that serveMain replaces.
+func runServeMain(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	var stderr bytes.Buffer
+	code := serveMain(args, envWith(nil), &stderr)
+	return code, stderr.String()
+}
+
+func TestServeMainBindFailure(t *testing.T) {
+	held := listenLocal(t)
+	defer held.Close()
+	addr := held.Addr().String()
+
+	code, stderr := runServeMain(t, "-listen-address="+addr, "-node-name=n")
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	if want := `numacheck serve: listening on "` + addr + `"`; !strings.Contains(stderr, want) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+	}
+}
+
+func TestServeMainHelp(t *testing.T) {
+	if code, _ := runServeMain(t, "-h"); code != 0 {
+		t.Errorf("exit code = %d, want 0", code)
+	}
+}
+
+func TestServeMainInvalidFlag(t *testing.T) {
+	code, stderr := runServeMain(t, "-pid=1")
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	if want := "numacheck serve: flag provided but not defined: -pid"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+	}
+}

@@ -9,7 +9,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -127,4 +130,38 @@ func runServe(ctx context.Context, ln net.Listener, a *agent, log *slog.Logger) 
 		<-loopDone
 		return fmt.Errorf("serving HTTP on %s: %w", addr, err)
 	}
+}
+
+// serveMain runs numacheck serve with args (the arguments after "serve") and returns the process
+// exit code. Config errors and bind failures are reported on stderr before any scan runs.
+func serveMain(args []string, getenv func(string) string, stderr io.Writer) int {
+	cfg, err := parseServeConfig(args, getenv, stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "numacheck serve: %v\n", err)
+		return 1
+	}
+
+	log := newLogger(stderr, cfg.logFormat, cfg.logLevel)
+	// The reused sysfs readers log through the default logger.
+	slog.SetDefault(log)
+
+	ln, err := net.Listen("tcp", cfg.listenAddress)
+	if err != nil {
+		fmt.Fprintf(stderr, "numacheck serve: listening on %q: %v\n", cfg.listenAddress, err)
+		return 1
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	fs := sysRootFS{fs: osFS{}, root: cfg.sysfsRoot}
+	a := newAgent(cfg.nodeName, cfg.scanInterval, sysfsScan(fs, cfg.sysfsRoot), time.Now, log)
+	if err := runServe(ctx, ln, a, log); err != nil {
+		log.Error("numacheck serve failed", "error", err)
+		return 1
+	}
+	return 0
 }
