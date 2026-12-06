@@ -116,7 +116,7 @@ func runServe(ctx context.Context, ln net.Listener, a *agent, log *slog.Logger) 
 
 	select {
 	case <-ctx.Done():
-		cancelLoop()
+		// loopCtx derives from ctx, so the scan loop is already stopping.
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		err := srv.Shutdown(shutdownCtx)

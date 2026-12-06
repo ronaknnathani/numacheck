@@ -81,8 +81,7 @@ func (a *agent) scanOnce(ctx context.Context) {
 		a.log.Error("scan failed", "source", src, "error", err)
 		return
 	}
-	t := a.now()
-	a.lastSuccess.WithLabelValues(a.node).Set(float64(t.UnixNano()) / 1e9)
+	a.lastSuccess.WithLabelValues(a.node).Set(float64(a.now().UnixNano()) / 1e9)
 	a.ready.Store(true)
 	a.log.Debug("scan finished", "duration", time.Since(start))
 }
