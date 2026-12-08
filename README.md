@@ -85,6 +85,27 @@ The `-json` flag emits a versioned, k8s-style envelope (`apiVersion: numacheck/v
 
 Note: `ProcessReport` does not include a `machine` block — run `numacheck -topo -json` for host topology. A metrics agent typically polls `-topo` once per host and `-pod`/`-pid` per workload.
 
+### Running as an agent (`numacheck serve`)
+
+`numacheck serve` runs as a long-lived node agent that scans the node every `-scan-interval` and serves Prometheus metrics over HTTP. Run `numacheck serve -h` for every flag and its default.
+
+```
+numacheck serve -node-name=$(hostname)
+```
+
+`-node-name` falls back to `$NODE_NAME`; startup fails if both are empty. Logs go to stderr through `log/slog` (`-log-format=text|json`, `-log-level` defaults to `info`).
+
+Endpoints:
+- `GET /metrics` — Prometheus text exposition of the last completed scan. Scrapes never trigger a scan.
+- `GET /healthz` — 200 while the process is up.
+- `GET /readyz` — 503 until the first successful scan, then 200 (even if later scans fail).
+
+Metrics (plus the standard Go and process collectors):
+- `numacheck_scan_errors_total{node, source}` — counter of failed scans by the data source that failed (`cri`, `cgroup`, `podresources`, `sysfs`). All four series are exported at 0 from startup.
+- `numacheck_last_successful_scan_timestamp_seconds{node}` — Unix time of the last successful scan; absent until the first one.
+
+On SIGTERM or SIGINT the agent stops scanning, drains in-flight HTTP requests for up to 10s, and exits 0.
+
 ### Using `numacheck` as a metrics source
 
 The schema is designed to plug into a host-level metrics agent that runs `numacheck -topo -json` periodically and `numacheck -pod ... -container ... -json` per pod/container, then emits dimensional metrics. Everything under `metadata` (host, pod, container, pid) maps directly to metric labels; everything else is a measurement. Useful derivable metrics:

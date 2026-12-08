@@ -42,6 +42,10 @@ func warnf(format string, args ...any) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "serve" {
+		os.Exit(serveMain(os.Args[2:], os.Getenv, os.Stderr))
+	}
+
 	var cfg config
 	var showVersion bool
 
