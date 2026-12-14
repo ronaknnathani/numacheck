@@ -93,7 +93,7 @@ Note: `ProcessReport` does not include a `machine` block — run `numacheck -top
 numacheck serve -node-name=$(hostname)
 ```
 
-The agent discovers running containers through the CRI runtime (`-cri-endpoint`), reads exclusive CPU assignments from the kubelet PodResources API (`-pod-resources-endpoint`), and reads each container's `cpuset.cpus.effective` and `memory.numa_stat` from cgroup v2 under `-cgroup-root`. It requires cgroup v2 and exits at startup if `-cgroup-root` is not a v2 unified hierarchy. An unreachable endpoint does not stop the agent: scans fail (and are counted) until it becomes reachable.
+The agent discovers running containers through the CRI runtime (`-cri-endpoint`), reads exclusive CPU assignments from the kubelet PodResources API (`-pod-resources-endpoint`), and reads each container's `cpuset.cpus.effective` and `memory.numa_stat` from cgroup v2 under `-cgroup-root`. It requires cgroup v2 and exits at startup if `-cgroup-root` is not a v2 unified hierarchy. Both endpoints must be `unix://` sockets; any other value fails startup. An unreachable endpoint does not stop the agent: scans fail (and are counted) until it becomes reachable.
 
 `-node-name` falls back to `$NODE_NAME`; startup fails if both are empty. Logs go to stderr through `log/slog` (`-log-format=text|json`, `-log-level` defaults to `info`).
 
