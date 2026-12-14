@@ -529,6 +529,47 @@ func TestScanSnapshotIsAtomic(t *testing.T) {
 	}
 }
 
+func TestScanCallTimeout(t *testing.T) {
+	c := ctr("a", "0-3", statNode0Only)
+	tests := []struct {
+		source string
+		// hang makes the source's list call block until block is closed or the call is cancelled.
+		hang func(rt *fakeRuntime, pr *fakePodResources, block chan struct{})
+	}{
+		{"cri", func(rt *fakeRuntime, _ *fakePodResources, block chan struct{}) { rt.setBlock(block) }},
+		{"podresources", func(_ *fakeRuntime, pr *fakePodResources, block chan struct{}) {
+			pr.mu.Lock()
+			defer pr.mu.Unlock()
+			pr.block = block
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.source, func(t *testing.T) {
+			rt, pr := fakesFor(c)
+			s := newTestScanner(t, rt, pr, fourCPUNodeSysfs, cgroupTree(c))
+			s.callTimeout = 50 * time.Millisecond
+			a := newScanAgent(t, s, nil)
+			block := make(chan struct{})
+			tt.hang(rt, pr, block)
+			defer close(block)
+
+			// No outer deadline: only the per-call timeout can end the hung call.
+			done := make(chan struct{})
+			go func() { a.scanOnce(context.Background()); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("scan still running after 2s, want it to end at the 50ms call timeout")
+			}
+			want := map[string]float64{"cri": 0, "cgroup": 0, "podresources": 0, "sysfs": 0}
+			want[tt.source] = 1
+			if got := scanErrorValues(t, gatherFamilies(t, a)[scanErrorsName]); !reflect.DeepEqual(got, want) {
+				t.Errorf("scan errors = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // waitFor polls cond every 5ms for up to 2s.
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
