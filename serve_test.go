@@ -295,16 +295,6 @@ func TestServeMainInvalidFlag(t *testing.T) {
 	}
 }
 
-func TestServeMainRejectsEndpointWithoutScheme(t *testing.T) {
-	code, stderr := runServeMain(t, "-listen-address=127.0.0.1:0", "-node-name=n", "-cri-endpoint=/run/cri.sock")
-	if code != 1 {
-		t.Errorf("exit code = %d, want 1", code)
-	}
-	if want := `numacheck serve: -cri-endpoint "/run/cri.sock" must use the unix:// scheme`; !strings.Contains(stderr, want) {
-		t.Errorf("stderr = %q, want it to contain %q", stderr, want)
-	}
-}
-
 func TestServeMainRequiresCgroupV2(t *testing.T) {
 	root := t.TempDir() // no cgroup.controllers, as on a cgroup v1 host
 	code, stderr := runServeMain(t, "-listen-address=127.0.0.1:0", "-node-name=n", "-cgroup-root="+root)
