@@ -39,16 +39,12 @@ func resolveCgroupDir(root, cgroupsPath string) (string, error) {
 	}
 	// systemd nests a slice "a-b-c.slice" under "a.slice/a-b.slice/".
 	dir := root
-	var prefix string
-	for _, unit := range strings.Split(slice, "-") {
+	units := strings.Split(slice, "-")
+	for i, unit := range units {
 		if unit == "" {
 			return "", fmt.Errorf("systemd cgroup path %q: slice %q has an empty component", cgroupsPath, parts[0])
 		}
-		if prefix != "" {
-			prefix += "-"
-		}
-		prefix += unit
-		dir = filepath.Join(dir, prefix+".slice")
+		dir = filepath.Join(dir, strings.Join(units[:i+1], "-")+".slice")
 	}
 	return filepath.Join(dir, parts[1]+"-"+parts[2]+".scope"), nil
 }
