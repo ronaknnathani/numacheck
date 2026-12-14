@@ -93,7 +93,7 @@ func TestContainerScannerPerContainerFailure(t *testing.T) {
 		}, "cgroup", onlyGood},
 		{"unparseable cgroup path", func(rt *fakeRuntime, _ *fakePodResources, _ map[string]string) {
 			rt.cgroupsPaths[bad.id] = "relative/path"
-		}, "cgroup", onlyGood},
+		}, "cri", onlyGood},
 		{"status call fails", func(rt *fakeRuntime, _ *fakePodResources, _ map[string]string) {
 			rt.statusErr = map[string]error{bad.id: errors.New("no such container")}
 		}, "cri", onlyGood},

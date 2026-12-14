@@ -108,9 +108,10 @@ func (s *containerScanner) sampleContainer(ctx context.Context, id string, numaM
 	if err != nil {
 		return containerSample{}, "cri", err
 	}
+	// An unparseable cgroupsPath is bad CRI data, not a cgroup read failure.
 	dir, err := resolveCgroupDir(s.cgroupRoot, cgroupsPath)
 	if err != nil {
-		return containerSample{}, "cgroup", err
+		return containerSample{}, "cri", err
 	}
 	cpus, err := readCgroupCPUs(s.cgroupFS, dir)
 	if err != nil {
