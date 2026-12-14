@@ -178,7 +178,7 @@ func listenLocal(t *testing.T) net.Listener {
 
 func TestRunServeGracefulShutdown(t *testing.T) {
 	var calls atomic.Int32
-	scan := func(context.Context) (string, error) { calls.Add(1); return "", nil }
+	scan := func(context.Context) (scanResult, string, error) { calls.Add(1); return scanResult{}, "", nil }
 	a := newAgent("n1", 10*time.Millisecond, scan, time.Now, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ln := listenLocal(t)
 	addr := ln.Addr().String()
