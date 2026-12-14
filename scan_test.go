@@ -371,28 +371,30 @@ func TestScanNodeWideFailure(t *testing.T) {
 		source string
 		// setFailing makes the source fail (true) or recover (false).
 		setFailing func(s *containerScanner, rt *fakeRuntime, pr *fakePodResources, sysRoot string, fail bool)
+		// failingPath returns the endpoint or path the failure log must name.
+		failingPath func(s *containerScanner) string
 	}{
 		{"sysfs", func(s *containerScanner, _ *fakeRuntime, _ *fakePodResources, sysRoot string, fail bool) {
+			root := sysRoot
 			if fail {
-				s.sysfs = sysRootFS{fs: osFS{}, root: t.TempDir()}
-			} else {
-				s.sysfs = sysRootFS{fs: osFS{}, root: sysRoot}
+				root = t.TempDir()
 			}
-		}},
+			s.sysfs, s.sysfsRoot = sysRootFS{fs: osFS{}, root: root}, root
+		}, func(s *containerScanner) string { return s.sysfsRoot }},
 		{"cri", func(_ *containerScanner, rt *fakeRuntime, _ *fakePodResources, _ string, fail bool) {
 			var err error
 			if fail {
 				err = errors.New("runtime down")
 			}
 			rt.setListErr(err)
-		}},
+		}, func(s *containerScanner) string { return s.criEndpoint }},
 		{"podresources", func(_ *containerScanner, _ *fakeRuntime, pr *fakePodResources, _ string, fail bool) {
 			var err error
 			if fail {
 				err = errors.New("kubelet down")
 			}
 			pr.setErr(err)
-		}},
+		}, func(s *containerScanner) string { return s.podResourcesEndpoint }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.source, func(t *testing.T) {
@@ -415,8 +417,16 @@ func TestScanNodeWideFailure(t *testing.T) {
 			if rec := get(t, h, "/readyz"); rec.Code != http.StatusServiceUnavailable {
 				t.Errorf("/readyz with no successful scan = %d, want 503", rec.Code)
 			}
-			if !strings.Contains(logBuf.String(), "level=ERROR") {
-				t.Errorf("log = %q, want an error-level line", logBuf.String())
+			for _, want := range []string{"level=ERROR", tt.failingPath(s)} {
+				if !strings.Contains(logBuf.String(), want) {
+					t.Errorf("log = %q, want it to contain %q", logBuf.String(), want)
+				}
+			}
+			pr.mu.Lock()
+			prCalls := pr.listCalls
+			pr.mu.Unlock()
+			if tt.source == "cri" && prCalls != 0 {
+				t.Errorf("PodResources list calls with CRI down = %d, want 0", prCalls)
 			}
 
 			// After a success, a failure keeps the previous series and timestamp.
