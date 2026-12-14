@@ -74,8 +74,7 @@ has exactly one value.
 is a one-line semantics change. It isn't worth a contract revision while the feature is
 default-off beta. Fold it into the next v2 cut. DRA CPU pinning waits until upstream settles how a
 DRA CPU allocation declares itself exclusive. KEP-5517, which covers node-allocatable resources via
-DRA, is beta only in v1.38 [11]. Reporting the CPU Manager or Topology Manager policy is rejected
-(see below).
+DRA, is beta only in v1.38 [11].
 
 ## Memory
 
@@ -101,9 +100,7 @@ policy [1][15]. That is intent, not placement. `numa_stat` already measures plac
 it adds no metric. But the agent must not double-count hosts that mount with
 `memory_hugetlb_accounting`. The kernel docs say the `hugetlb` entry appears in `memory.stat` under
 that option. They don't say whether `memory.numa_stat` also gains per-node hugetlb bytes, so that is
-**unverified** and needs a test on a 6.7+ host first. A Memory Manager-driven `memory` value for
-`numa_nodes{resource}` is rejected: it reports the reservation, and `locality` already shows
-whether the reservation held.
+**unverified** and needs a test on a 6.7+ host first.
 
 ## GPU (device plugin)
 
@@ -119,8 +116,7 @@ CPUs alone. Common cases:
 All three plugins set `TopologyInfo` on their devices [17][19][20]. So PodResources
 `ContainerDevices.topology` is populated, and the existing join works unchanged.
 
-**(b) Source.** PodResources `ContainerDevices{resource_name, device_ids, topology}` [1][2]. Device
-plugins that report topology feed the Topology Manager the same way [2].
+**(b) Source.** PodResources `ContainerDevices{resource_name, device_ids, topology}` [1][2].
 
 **(c) Privilege.** Fits v1.
 
@@ -154,8 +150,7 @@ Containers without NICs gain nothing.
 **(e) Verdict: recommend.** Add `nic` to `numa_nodes{resource}` and include NICs in `aligned`.
 Classify NICs with the same pattern flag as GPUs, because resource names are site-specific. A NIC
 device with empty topology (RDMA shared, or SR-IOV with `excludeTopology`) is left out of both
-metrics. That is a documented semantic, not an error. The NIC's NUMA node is simply unknown from
-node-local data. Host NIC locality for ordinary pod networking (veth) is rejected below.
+metrics by design, not as an error: its NUMA node is unknown from node-local data.
 
 ## DRA
 
