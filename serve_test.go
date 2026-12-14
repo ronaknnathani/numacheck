@@ -10,10 +10,15 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
+	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
 // envWith returns a getenv that serves vars.
@@ -133,9 +138,16 @@ func TestParseServeConfigHelp(t *testing.T) {
 		":9877", "30s", "unix:///run/containerd/containerd.sock",
 		"unix:///var/lib/kubelet/pod-resources/kubelet.sock", "/sys/fs/cgroup", `"/sys"`, `"text"`,
 		"default info", "$NODE_NAME",
+		"lists running containers and their cgroup paths", "reports exclusive CPUs",
+		"cpuset.cpus.effective and memory.numa_stat are read here",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("-h output missing %q:\n%s", want, out.String())
+		}
+	}
+	for _, stale := range []string{"w3", "w4", "future", "unused"} {
+		if strings.Contains(strings.ToLower(out.String()), stale) {
+			t.Errorf("-h output mentions %q:\n%s", stale, out.String())
 		}
 	}
 }
@@ -230,6 +242,14 @@ func TestRunServeListenerError(t *testing.T) {
 	}
 }
 
+// cgroupV2Root returns a simulated cgroup v2 root.
+func cgroupV2Root(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{"cgroup.controllers": "cpuset cpu memory\n"})
+	return root
+}
+
 // runServeMain calls serveMain in process with NODE_NAME unset and returns its exit code and
 // stderr. It restores the default slog logger that serveMain replaces.
 func runServeMain(t *testing.T, args ...string) (int, string) {
@@ -246,7 +266,7 @@ func TestServeMainBindFailure(t *testing.T) {
 	defer held.Close()
 	addr := held.Addr().String()
 
-	code, stderr := runServeMain(t, "-listen-address="+addr, "-node-name=n")
+	code, stderr := runServeMain(t, "-listen-address="+addr, "-node-name=n", "-cgroup-root="+cgroupV2Root(t))
 	if code != 1 {
 		t.Errorf("exit code = %d, want 1", code)
 	}
@@ -268,5 +288,107 @@ func TestServeMainInvalidFlag(t *testing.T) {
 	}
 	if want := "numacheck serve: flag provided but not defined: -pid"; !strings.Contains(stderr, want) {
 		t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+	}
+}
+
+func TestServeMainRequiresCgroupV2(t *testing.T) {
+	root := t.TempDir() // no cgroup.controllers, as on a cgroup v1 host
+	code, stderr := runServeMain(t, "-listen-address=127.0.0.1:0", "-node-name=n", "-cgroup-root="+root)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	for _, want := range []string{"numacheck serve: ", "-cgroup-root", root, "cgroup v2"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+	if strings.Contains(stderr, "serving") {
+		t.Errorf("stderr = %q, want no serving line", stderr)
+	}
+}
+
+// gatedDialer dials lis once open is set and refuses connections before that, like a socket
+// whose server has not started.
+type gatedDialer struct {
+	lis  *bufconn.Listener
+	open atomic.Bool
+}
+
+func (d *gatedDialer) dial(ctx context.Context, _ string) (net.Conn, error) {
+	if !d.open.Load() {
+		return nil, errors.New("connection refused")
+	}
+	return d.lis.DialContext(ctx)
+}
+
+func TestUnreachableEndpointAtStartup(t *testing.T) {
+	c := ctr("a", "0-3", statNode0Only)
+	rt, pr := fakesFor(c)
+	s := newTestScanner(t, rt, pr, fourCPUNodeSysfs, cgroupTree(c))
+	// Point CRI at a runtime that is not serving yet.
+	gate := &gatedDialer{lis: bufconn.Listen(1 << 20)}
+	conn, err := dialEndpoint("passthrough:///late-cri", grpc.WithContextDialer(gate.dial), testBackoff)
+	if err != nil {
+		t.Fatalf("dialing: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	s.cri = runtimeapi.NewRuntimeServiceClient(conn)
+	a := newScanAgent(t, s, nil)
+	h := a.handler()
+
+	const downScans = 3
+	for range downScans {
+		a.scanOnce(context.Background())
+	}
+	if rec := get(t, h, "/healthz"); rec.Code != http.StatusOK {
+		t.Errorf("/healthz while CRI is down = %d, want 200", rec.Code)
+	}
+	if rec := get(t, h, "/readyz"); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("/readyz while CRI is down = %d, want 503", rec.Code)
+	}
+	want := map[string]float64{"cri": downScans, "cgroup": 0, "podresources": 0, "sysfs": 0}
+	if got := scanErrorValues(t, gatherFamilies(t, a)[scanErrorsName]); !reflect.DeepEqual(got, want) {
+		t.Errorf("scan errors while CRI is down = %v, want %v", got, want)
+	}
+
+	srv := grpc.NewServer()
+	runtimeapi.RegisterRuntimeServiceServer(srv, rt)
+	go srv.Serve(gate.lis)
+	t.Cleanup(srv.Stop)
+	gate.open.Store(true)
+	upScans := 0
+	waitFor(t, func() bool {
+		a.scanOnce(context.Background())
+		upScans++
+		return get(t, h, "/readyz").Code == http.StatusOK
+	})
+	// Every scan after the runtime started failed under cri except the last.
+	want["cri"] = float64(downScans + upScans - 1)
+	if got := scanErrorValues(t, gatherFamilies(t, a)[scanErrorsName]); !reflect.DeepEqual(got, want) {
+		t.Errorf("scan errors after CRI came up = %v, want %v", got, want)
+	}
+}
+
+func TestRunServeShutdownWithHungRuntime(t *testing.T) {
+	c := ctr("a", "0-3", statNode0Only)
+	rt, pr := fakesFor(c)
+	rt.block = make(chan struct{}) // never closed: the runtime never answers
+	s := newTestScanner(t, rt, pr, fourCPUNodeSysfs, cgroupTree(c))
+	s.callTimeout = rpcTimeout
+	a := newScanAgent(t, s, nil)
+	a.interval = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- runServe(ctx, listenLocal(t), a, a.log) }()
+	waitFor(t, func() bool { rt.mu.Lock(); defer rt.mu.Unlock(); return rt.listCalls > 0 })
+
+	cancel()
+	select {
+	case err := <-errc:
+		if err != nil {
+			t.Fatalf("runServe = %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second): // well under shutdownTimeout + rpcTimeout
+		t.Fatal("runServe did not return within 2s of cancellation with a hung runtime")
 	}
 }

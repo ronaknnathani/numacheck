@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -186,6 +187,37 @@ func startFakeServers(t *testing.T, rt *fakeRuntime, pr *fakePodResources) (runt
 	t.Cleanup(prSrv.Stop)
 
 	return runtimeapi.NewRuntimeServiceClient(dialBufconn(t, rtLis)), podresourcesapi.NewPodResourcesListerClient(dialBufconn(t, prLis))
+}
+
+// serveFakesOnUnixSockets serves rt and pr on unix sockets and returns their unix:// endpoints,
+// for tests that run the real binary. The sockets live in a short temp dir because macOS limits
+// socket paths to 104 bytes.
+func serveFakesOnUnixSockets(t *testing.T, rt *fakeRuntime, pr *fakePodResources) (criEndpoint, podResourcesEndpoint string) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "nc")
+	if err != nil {
+		t.Fatalf("creating socket dir: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("removing socket dir %s: %v", dir, err)
+		}
+	})
+	serve := func(name string, register func(*grpc.Server)) string {
+		path := filepath.Join(dir, name)
+		lis, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatalf("listening on %s: %v", path, err)
+		}
+		srv := grpc.NewServer()
+		register(srv)
+		go srv.Serve(lis)
+		t.Cleanup(srv.Stop)
+		return "unix://" + path
+	}
+	criEndpoint = serve("cri.sock", func(s *grpc.Server) { runtimeapi.RegisterRuntimeServiceServer(s, rt) })
+	podResourcesEndpoint = serve("pr.sock", func(s *grpc.Server) { podresourcesapi.RegisterPodResourcesListerServer(s, pr) })
+	return criEndpoint, podResourcesEndpoint
 }
 
 // fourCPUNodeSysfs is a simulated sysfs tree with two NUMA nodes (cpus 0-3 and 4-7).

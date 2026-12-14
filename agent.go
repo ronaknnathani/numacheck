@@ -125,14 +125,3 @@ func (a *agent) handler() http.Handler {
 	})
 	return mux
 }
-
-// sysfsScan returns the w2 scan: reading NUMA topology through fs, whose /sys is relocated
-// to root.
-func sysfsScan(fs FileSystem, root string) scanFunc {
-	return func(ctx context.Context) (scanResult, string, error) {
-		if _, err := buildNUMAMap(fs); err != nil {
-			return scanResult{}, "sysfs", fmt.Errorf("reading NUMA topology under %s: %w", root, err)
-		}
-		return scanResult{}, "", nil
-	}
-}
