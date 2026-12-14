@@ -15,8 +15,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/test/bufconn"
-	podresourcesapi "k8s.io/kubelet/pkg/apis/podresources/v1"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
+	podresourcesapi "k8s.io/kubelet/pkg/apis/podresources/v1"
 )
 
 // testCallTimeout bounds each fake gRPC call in tests.
@@ -36,6 +36,7 @@ type fakeRuntime struct {
 	listErr   error
 	statusErr map[string]error
 	// block, when non-nil, makes ListContainers wait until it is closed or the call is cancelled.
+	// The response is read after it unblocks.
 	block chan struct{}
 	// listCalls counts ListContainers calls.
 	listCalls int
@@ -62,7 +63,7 @@ func (f *fakeRuntime) setListErr(err error) {
 func (f *fakeRuntime) ListContainers(ctx context.Context, _ *runtimeapi.ListContainersRequest) (*runtimeapi.ListContainersResponse, error) {
 	f.mu.Lock()
 	f.listCalls++
-	block, err, cs := f.block, f.listErr, f.containers
+	block := f.block
 	f.mu.Unlock()
 	if block != nil {
 		select {
@@ -71,6 +72,10 @@ func (f *fakeRuntime) ListContainers(ctx context.Context, _ *runtimeapi.ListCont
 			return nil, ctx.Err()
 		}
 	}
+	// Read the response after unblocking so a test can change it while the call waits.
+	f.mu.Lock()
+	err, cs := f.listErr, f.containers
+	f.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}

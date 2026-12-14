@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"time"
 
-	podresourcesapi "k8s.io/kubelet/pkg/apis/podresources/v1"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
+	podresourcesapi "k8s.io/kubelet/pkg/apis/podresources/v1"
 )
 
 // scanResult is the outcome of one successful container scan.
