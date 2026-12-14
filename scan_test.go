@@ -242,6 +242,31 @@ func TestScanSkipsUnlabeledContainer(t *testing.T) {
 	}
 }
 
+func TestScanSkipsContainerAbsentFromListedPod(t *testing.T) {
+	c := ctr("a", "0-3", statNode0Only)
+	// An ephemeral (kubectl debug) container runs in c's pod, but the kubelet never lists it.
+	debug := testContainer{id: "debug123", namespace: c.namespace, pod: c.pod, name: "debugger", cpus: "0-3", numaStat: statNode0Only}
+	rt, pr := fakesFor(c)
+	rt.containers = append(rt.containers, debug.criContainer())
+	rt.cgroupsPaths[debug.id] = debug.cgroupsPath()
+	var logBuf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	a := newScanAgent(t, newTestScanner(t, rt, pr, fourCPUNodeSysfs, cgroupTree(c, debug)), log)
+
+	a.scanOnce(context.Background())
+	fams := gatherFamilies(t, a)
+	if got, want := alignedPods(t, fams), []string{c.pod}; !slices.Equal(got, want) {
+		t.Errorf("reported pods = %v, want %v", got, want)
+	}
+	want := map[string]float64{"cri": 0, "cgroup": 0, "podresources": 0, "sysfs": 0}
+	if got := scanErrorValues(t, fams[scanErrorsName]); !reflect.DeepEqual(got, want) {
+		t.Errorf("scan errors = %v, want %v", got, want)
+	}
+	if want := `level=DEBUG msg="skipping container not listed in its pod's PodResources entry" id=debug123`; !strings.Contains(logBuf.String(), want) {
+		t.Errorf("log = %q, want it to contain %q", logBuf.String(), want)
+	}
+}
+
 func TestScanRemovesGoneContainers(t *testing.T) {
 	stay, gone := ctr("stay", "0-3", statNode0Only), ctr("gone", "4-7", statNode0Only)
 	rt, pr := fakesFor(stay, gone)

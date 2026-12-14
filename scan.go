@@ -49,6 +49,13 @@ func (s *containerScanner) scan(ctx context.Context) (scanResult, string, error)
 		return scanResult{}, "podresources", fmt.Errorf("PodResources endpoint %s: %w", s.podResourcesEndpoint, err)
 	}
 
+	// The kubelet never lists some containers of a listed pod, such as ephemeral debug containers.
+	type podKey struct{ namespace, pod string }
+	listedPods := map[podKey]bool{}
+	for k := range exclusive {
+		listedPods[podKey{k.namespace, k.pod}] = true
+	}
+
 	res := scanResult{skipped: map[string]int{}}
 	seen := map[containerKey]string{}
 	for _, c := range running {
@@ -68,6 +75,11 @@ func (s *containerScanner) scan(ctx context.Context) (scanResult, string, error)
 		}
 		seen[key] = id
 		isExclusive, ok := exclusive[key]
+		if !ok && listedPods[podKey{key.namespace, key.pod}] {
+			s.log.Debug("skipping container not listed in its pod's PodResources entry", "id", id,
+				"namespace", key.namespace, "pod", key.pod, "container", key.container)
+			continue
+		}
 		if !ok {
 			res.skipped["podresources"]++
 			s.log.Warn("skipping container missing from PodResources", "id", id,
