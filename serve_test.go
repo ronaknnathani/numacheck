@@ -109,6 +109,10 @@ func TestParseServeConfigErrors(t *testing.T) {
 		{name: "-debug conflicts with -log-level", args: []string{"-debug", "-log-level=info"},
 			wantErr: "-debug conflicts with -log-level=info; use one or the other"},
 		{name: "positional argument", args: []string{"extra"}, wantErr: "unexpected arguments: extra"},
+		{name: "bare -cri-endpoint path", args: []string{"-cri-endpoint=/run/containerd/containerd.sock"},
+			wantErr: `-cri-endpoint "/run/containerd/containerd.sock" must use the unix:// scheme`},
+		{name: "non-unix -pod-resources-endpoint", args: []string{"-pod-resources-endpoint=dns:///kubelet:10250"},
+			wantErr: `-pod-resources-endpoint "dns:///kubelet:10250" must use the unix:// scheme`},
 		{name: "errors are aggregated", args: []string{"-scan-interval=0"}, env: noNode,
 			wantErr: nodeErr + "\n-scan-interval must be > 0, got 0s"},
 	}
@@ -287,6 +291,16 @@ func TestServeMainInvalidFlag(t *testing.T) {
 		t.Errorf("exit code = %d, want 1", code)
 	}
 	if want := "numacheck serve: flag provided but not defined: -pid"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+	}
+}
+
+func TestServeMainRejectsEndpointWithoutScheme(t *testing.T) {
+	code, stderr := runServeMain(t, "-listen-address=127.0.0.1:0", "-node-name=n", "-cri-endpoint=/run/cri.sock")
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	if want := `numacheck serve: -cri-endpoint "/run/cri.sock" must use the unix:// scheme`; !strings.Contains(stderr, want) {
 		t.Errorf("stderr = %q, want it to contain %q", stderr, want)
 	}
 }

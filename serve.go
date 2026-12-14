@@ -73,6 +73,15 @@ func parseServeConfig(args []string, getenv func(string) string, output io.Write
 	if cfg.scanInterval <= 0 {
 		errs = append(errs, fmt.Errorf("-scan-interval must be > 0, got %v", cfg.scanInterval))
 	}
+	// grpc resolves a bare socket path as a DNS name, so every scan would fail; reject it here.
+	for _, ep := range []struct{ flag, value string }{
+		{"-cri-endpoint", cfg.criEndpoint},
+		{"-pod-resources-endpoint", cfg.podResourcesEndpoint},
+	} {
+		if !strings.HasPrefix(ep.value, "unix://") {
+			errs = append(errs, fmt.Errorf("%s %q must use the unix:// scheme", ep.flag, ep.value))
+		}
+	}
 	if cfg.logFormat != "text" && cfg.logFormat != "json" {
 		errs = append(errs, fmt.Errorf("invalid -log-format %q: must be text or json", cfg.logFormat))
 	}
