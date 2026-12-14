@@ -60,8 +60,13 @@ Single package (`package main`), split across files by concern:
 | `parse.go` | CPU list parsing, PCI ID normalization |
 | `logging.go` | `-log-level` parsing and `-debug` alias resolution |
 | `serve.go` | `numacheck serve`: flag parsing, logger, HTTP server lifecycle, graceful shutdown |
-| `agent.go` | Agent scan loop, self-health metrics, `/metrics` `/healthz` `/readyz` handler |
+| `agent.go` | Agent scan loop, self-health metrics, publishing scan results, `/metrics` `/healthz` `/readyz` handler |
 | `rootfs.go` | `sysRootFS`: serves `/sys/...` paths from `-sysfs-root` |
+| `scan.go` | `containerScanner`: one container scan over CRI, PodResources, cgroup v2, and sysfs |
+| `collector.go` | Container metrics collector over an atomically swapped scan snapshot |
+| `cri.go` | CRI gRPC client: endpoint dialing, running containers, cgroup path from verbose status |
+| `podresources.go` | kubelet PodResources gRPC client: exclusive `cpu_ids` per container |
+| `cgroup.go` | cgroup v2 under `-cgroup-root`: v2 check, cgroup dir resolution, cpuset and `memory.numa_stat` readers |
 
 ### Testability
 
@@ -81,8 +86,13 @@ Functions accept `FileSystem` and `CommandRunner` interfaces instead of calling 
 | GPU NUMA node | `/sys/bus/pci/devices/<pciID>/numa_node` |
 | Container PID | `crictl` (only with `-pod`/`-container` flags) |
 | CPU manager state | `{kubelet-root}/cpu_manager_state` (only with `-cpumanager` flag) |
+| Running containers, identity labels, cgroup path (`serve`) | CRI gRPC `ListContainers` + verbose `ContainerStatus` at `-cri-endpoint` |
+| Exclusive CPUs (`serve`) | kubelet PodResources gRPC `List` (`cpu_ids`) at `-pod-resources-endpoint` |
+| Container CPUs and per-NUMA memory (`serve`) | cgroup v2 `cpuset.cpus.effective` and `memory.numa_stat` under `-cgroup-root` |
 
-Under `numacheck serve`, `/sys` paths are read relative to `-sysfs-root` via `sysRootFS`.
+Under `numacheck serve`, `/sys` paths are read relative to `-sysfs-root` via `sysRootFS`, and
+`-cgroup-root` must be a cgroup v2 unified hierarchy (startup fails otherwise). The agent never reads
+`/proc`, execs binaries, or talks to the Kubernetes API server.
 
 ### Output modes
 

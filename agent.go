@@ -15,7 +15,7 @@ import (
 
 // scanFunc runs one node scan. On failure it returns the data source that failed (one of
 // scanSources) and the error.
-type scanFunc func(ctx context.Context) (failedSource string, err error)
+type scanFunc func(ctx context.Context) (res scanResult, failedSource string, err error)
 
 // scanSources are the source label values of numacheck_scan_errors_total.
 var scanSources = []string{"cri", "cgroup", "podresources", "sysfs"}
@@ -30,6 +30,7 @@ type agent struct {
 	node        string
 	scanErrors  *prometheus.CounterVec
 	lastSuccess *prometheus.GaugeVec
+	containers  *containerCollector
 	// ready is set after the first successful scan and never cleared.
 	ready atomic.Bool
 }
@@ -52,6 +53,7 @@ func newAgent(nodeName string, interval time.Duration, scan scanFunc, now func()
 			Name: "numacheck_last_successful_scan_timestamp_seconds",
 			Help: "Unix time of the last fully successful scan.",
 		}, []string{"node"}),
+		containers: newContainerCollector(nodeName),
 	}
 	// Pre-create every source series so all four are exported at 0 from startup.
 	for _, s := range scanSources {
@@ -60,18 +62,20 @@ func newAgent(nodeName string, interval time.Duration, scan scanFunc, now func()
 	a.registry.MustRegister(
 		a.scanErrors,
 		a.lastSuccess,
+		a.containers,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
 	return a
 }
 
-// scanOnce runs one scan and records its outcome. A scan interrupted by ctx cancellation
-// (shutdown) is not counted as a source failure.
+// scanOnce runs one scan and records its outcome. A successful scan publishes its containers and
+// counts its skipped containers; a failed one leaves the published containers untouched. A scan
+// interrupted by ctx cancellation (shutdown) is not counted as a source failure.
 func (a *agent) scanOnce(ctx context.Context) {
 	a.log.Debug("scan started")
 	start := time.Now()
-	src, err := a.scan(ctx)
+	res, src, err := a.scan(ctx)
 	if ctx.Err() != nil {
 		a.log.Debug("scan cancelled")
 		return
@@ -81,9 +85,13 @@ func (a *agent) scanOnce(ctx context.Context) {
 		a.log.Error("scan failed", "source", src, "error", err)
 		return
 	}
+	for src, n := range res.skipped {
+		a.scanErrors.WithLabelValues(a.node, src).Add(float64(n))
+	}
+	a.containers.publish(res.containers)
 	a.lastSuccess.WithLabelValues(a.node).Set(float64(a.now().UnixNano()) / 1e9)
 	a.ready.Store(true)
-	a.log.Debug("scan finished", "duration", time.Since(start))
+	a.log.Debug("scan finished", "duration", time.Since(start), "containers", len(res.containers), "skipped", res.skipped)
 }
 
 // run scans immediately and then every interval until ctx is done. No scan starts after ctx is
@@ -116,15 +124,4 @@ func (a *agent) handler() http.Handler {
 		fmt.Fprintln(w, "ok")
 	})
 	return mux
-}
-
-// sysfsScan returns the w2 scan: reading NUMA topology through fs, whose /sys is relocated
-// to root.
-func sysfsScan(fs FileSystem, root string) scanFunc {
-	return func(ctx context.Context) (string, error) {
-		if _, err := buildNUMAMap(fs); err != nil {
-			return "sysfs", fmt.Errorf("reading NUMA topology under %s: %w", root, err)
-		}
-		return "", nil
-	}
 }

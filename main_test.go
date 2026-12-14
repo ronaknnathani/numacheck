@@ -78,7 +78,9 @@ func TestMainSubprocessServeAfterCLIFlag(t *testing.T) {
 func TestMainSubprocessServe(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, twoNodeSysfs)
-	cmd := mainCommand(t, "serve", "-listen-address=127.0.0.1:0", "-node-name=n", "-sysfs-root="+root)
+	criEndpoint, podResourcesEndpoint := serveFakesOnUnixSockets(t, &fakeRuntime{}, &fakePodResources{})
+	cmd := mainCommand(t, "serve", "-listen-address=127.0.0.1:0", "-node-name=n", "-sysfs-root="+root,
+		"-cgroup-root="+cgroupV2Root(t), "-cri-endpoint="+criEndpoint, "-pod-resources-endpoint="+podResourcesEndpoint)
 	// exec copies the child's stderr into pw; Wait returns once that copy is done.
 	pr, pw := io.Pipe()
 	cmd.Stderr = pw

@@ -35,13 +35,13 @@ type scriptedScan struct {
 	calls   int
 }
 
-func (s *scriptedScan) scan(ctx context.Context) (string, error) {
+func (s *scriptedScan) scan(ctx context.Context) (scanResult, string, error) {
 	err := s.results[s.calls]
 	s.calls++
 	if err != nil {
-		return "sysfs", err
+		return scanResult{}, "sysfs", err
 	}
-	return "", nil
+	return scanResult{}, "", nil
 }
 
 func newTestAgent(t *testing.T, scan scanFunc, log *slog.Logger) *agent {
@@ -158,9 +158,9 @@ func TestAgentScanSuccessSetsTimestamp(t *testing.T) {
 
 func TestAgentScanCancelledIncrementsNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	a := newTestAgent(t, func(context.Context) (string, error) {
+	a := newTestAgent(t, func(context.Context) (scanResult, string, error) {
 		cancel()
-		return "sysfs", context.Canceled
+		return scanResult{}, "sysfs", context.Canceled
 	}, nil)
 
 	a.scanOnce(ctx)
@@ -171,26 +171,11 @@ func TestAgentScanCancelledIncrementsNothing(t *testing.T) {
 	}
 }
 
-func TestSysfsScan(t *testing.T) {
-	root := t.TempDir()
-	writeTree(t, root, twoNodeSysfs)
-	src, err := sysfsScan(sysRootFS{fs: osFS{}, root: root}, root)(context.Background())
-	if src != "" || err != nil {
-		t.Errorf("sysfsScan(2-node tree) = (%q, %v), want (\"\", nil)", src, err)
-	}
-
-	empty := t.TempDir()
-	src, err = sysfsScan(sysRootFS{fs: osFS{}, root: empty}, empty)(context.Background())
-	if src != "sysfs" || err == nil || !strings.Contains(err.Error(), empty) {
-		t.Errorf("sysfsScan(empty tree) = (%q, %v), want (\"sysfs\", error containing %q)", src, err, empty)
-	}
-}
-
 // signalingScan returns a successful scanFunc that sends on calls each time it runs.
 func signalingScan(calls chan<- struct{}) scanFunc {
-	return func(context.Context) (string, error) {
+	return func(context.Context) (scanResult, string, error) {
 		calls <- struct{}{}
-		return "", nil
+		return scanResult{}, "", nil
 	}
 }
 
@@ -235,10 +220,10 @@ func TestAgentRunRepeats(t *testing.T) {
 func TestAgentRunStopsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
-	a := newTestAgent(t, func(context.Context) (string, error) {
+	a := newTestAgent(t, func(context.Context) (scanResult, string, error) {
 		calls++
 		cancel()
-		return "", nil
+		return scanResult{}, "", nil
 	}, nil)
 	a.interval = time.Millisecond
 	done := make(chan struct{})
@@ -361,5 +346,54 @@ func TestAgentHandlerUnknownPath(t *testing.T) {
 	a := newTestAgent(t, (&scriptedScan{}).scan, nil)
 	if rec := get(t, a.handler(), "/nope"); rec.Code != http.StatusNotFound {
 		t.Errorf("/nope status = %d, want 404", rec.Code)
+	}
+}
+
+func TestAgentScanPublishesContainersAndSkips(t *testing.T) {
+	sample := containerSample{key: containerKey{namespace: "ns", pod: "p", container: "c"}, aligned: true, cpuNUMANodes: 1, localBytes: 7}
+	outcomes := []func() (scanResult, string, error){
+		func() (scanResult, string, error) {
+			return scanResult{containers: []containerSample{sample}, skipped: map[string]int{"cgroup": 1}}, "", nil
+		},
+		func() (scanResult, string, error) { return scanResult{}, "cri", errors.New("boom") },
+		func() (scanResult, string, error) { return scanResult{}, "", context.Canceled },
+	}
+	calls := 0
+	ctx, cancel := context.WithCancel(context.Background())
+	a := newTestAgent(t, func(context.Context) (scanResult, string, error) {
+		o := outcomes[calls]
+		calls++
+		if calls == len(outcomes) {
+			cancel()
+		}
+		return o()
+	}, nil)
+	h := a.handler()
+
+	assertPublished := func(stage string) {
+		t.Helper()
+		fams := gatherFamilies(t, a)
+		want := []series{{containerLabels("ns", "p", "c", "cpu_pinning", "shared"), 1}}
+		if got := familySeries(t, fams[alignedName]); !reflect.DeepEqual(got, want) {
+			t.Errorf("aligned series %s = %v, want %v", stage, got, want)
+		}
+		if got := familySeries(t, fams[lastSuccessName]); len(got) != 1 || got[0].value != 1.7e9 {
+			t.Errorf("%s %s = %v, want one series at 1.7e9", lastSuccessName, stage, got)
+		}
+	}
+
+	a.scanOnce(ctx)
+	assertPublished("after success")
+	if rec := get(t, h, "/readyz"); rec.Code != http.StatusOK {
+		t.Errorf("/readyz after success = %d, want 200", rec.Code)
+	}
+	a.scanOnce(ctx)
+	assertPublished("after a failed scan")
+	a.scanOnce(ctx)
+	assertPublished("after a cancelled scan")
+
+	want := map[string]float64{"cri": 1, "cgroup": 1, "podresources": 0, "sysfs": 0}
+	if got := scanErrorValues(t, gatherFamilies(t, a)[scanErrorsName]); !reflect.DeepEqual(got, want) {
+		t.Errorf("scan errors = %v, want %v", got, want)
 	}
 }
