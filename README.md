@@ -106,6 +106,8 @@ Metrics (plus the standard Go and process collectors):
 
 On SIGTERM or SIGINT the agent stops scanning, drains in-flight HTTP requests for up to 10s, and exits 0.
 
+For what the agent could report next (NICs, more GPU vendors, DRA devices, hugepages), see [docs/resource-alignment-recommendations.md](docs/resource-alignment-recommendations.md).
+
 ### Using `numacheck` as a metrics source
 
 The schema is designed to plug into a host-level metrics agent that runs `numacheck -topo -json` periodically and `numacheck -pod ... -container ... -json` per pod/container, then emits dimensional metrics. Everything under `metadata` (host, pod, container, pid) maps directly to metric labels; everything else is a measurement. Useful derivable metrics:
