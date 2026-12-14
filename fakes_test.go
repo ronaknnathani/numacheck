@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"path/filepath"
 	"sync"
@@ -109,6 +111,8 @@ type fakePodResources struct {
 	pods  []*podresourcesapi.PodResources
 	err   error
 	block chan struct{}
+	// listCalls counts List calls.
+	listCalls int
 }
 
 func (f *fakePodResources) setPods(pods []*podresourcesapi.PodResources) {
@@ -125,6 +129,7 @@ func (f *fakePodResources) setErr(err error) {
 
 func (f *fakePodResources) List(ctx context.Context, _ *podresourcesapi.ListPodResourcesRequest) (*podresourcesapi.ListPodResourcesResponse, error) {
 	f.mu.Lock()
+	f.listCalls++
 	block, err, pods := f.block, f.err, f.pods
 	f.mu.Unlock()
 	if block != nil {
@@ -193,14 +198,15 @@ type testContainer struct {
 	exclusiveCPUs            []int64
 }
 
-// cgroupsPath returns the systemd-driver cgroup path CRI reports for c.
+// cgroupsPath returns the systemd-driver cgroup path CRI reports for c. The pod UID is derived
+// from c.id, which must not contain "-" (systemd escapes it to "_").
 func (c testContainer) cgroupsPath() string {
-	return "kubepods-burstable-pod" + c.pod + ".slice:cri-containerd:" + c.id
+	return "kubepods-burstable-pod" + c.id + ".slice:cri-containerd:" + c.id
 }
 
 // cgroupDir returns c's cgroup directory relative to the cgroup root.
 func (c testContainer) cgroupDir() string {
-	return filepath.Join("kubepods.slice", "kubepods-burstable.slice", "kubepods-burstable-pod"+c.pod+".slice", "cri-containerd-"+c.id+".scope")
+	return filepath.Join("kubepods.slice", "kubepods-burstable.slice", "kubepods-burstable-pod"+c.id+".slice", "cri-containerd-"+c.id+".scope")
 }
 
 func (c testContainer) criContainer() *runtimeapi.Container {
@@ -239,4 +245,26 @@ func fakesFor(cs ...testContainer) (*fakeRuntime, *fakePodResources) {
 		})
 	}
 	return rt, pr
+}
+
+// newTestScanner returns a containerScanner over rt and pr, with sysfs and cgroup trees written
+// from sysfsFiles and cgroupFiles under temp dirs.
+func newTestScanner(t *testing.T, rt *fakeRuntime, pr *fakePodResources, sysfsFiles, cgroupFiles map[string]string) *containerScanner {
+	t.Helper()
+	sysRoot, cgRoot := t.TempDir(), t.TempDir()
+	writeTree(t, sysRoot, sysfsFiles)
+	writeTree(t, cgRoot, cgroupFiles)
+	criClient, prClient := startFakeServers(t, rt, pr)
+	return &containerScanner{
+		sysfs:                sysRootFS{fs: osFS{}, root: sysRoot},
+		sysfsRoot:            sysRoot,
+		cgroupFS:             osFS{},
+		cgroupRoot:           cgRoot,
+		cri:                  criClient,
+		criEndpoint:          "fake-cri",
+		podResources:         prClient,
+		podResourcesEndpoint: "fake-podresources",
+		callTimeout:          testCallTimeout,
+		log:                  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
 }
