@@ -93,6 +93,8 @@ Note: `ProcessReport` does not include a `machine` block — run `numacheck -top
 numacheck serve -node-name=$(hostname)
 ```
 
+The agent discovers running containers through the CRI runtime (`-cri-endpoint`), reads exclusive CPU assignments from the kubelet PodResources API (`-pod-resources-endpoint`), and reads each container's `cpuset.cpus.effective` and `memory.numa_stat` from cgroup v2 under `-cgroup-root`. It requires cgroup v2 and exits at startup if `-cgroup-root` is not a v2 unified hierarchy. An unreachable endpoint does not stop the agent: scans fail (and are counted) until it becomes reachable.
+
 `-node-name` falls back to `$NODE_NAME`; startup fails if both are empty. Logs go to stderr through `log/slog` (`-log-format=text|json`, `-log-level` defaults to `info`).
 
 Endpoints:
@@ -100,8 +102,11 @@ Endpoints:
 - `GET /healthz` — 200 while the process is up.
 - `GET /readyz` — 503 until the first successful scan, then 200 (even if later scans fail).
 
-Metrics (plus the standard Go and process collectors):
-- `numacheck_scan_errors_total{node, source}` — counter of failed scans by the data source that failed (`cri`, `cgroup`, `podresources`, `sysfs`). All four series are exported at 0 from startup.
+Metrics (plus the standard Go and process collectors). Container metrics carry `node`, `namespace`, `pod`, and `container`, and cover running containers only:
+- `numacheck_container_numa_aligned{cpu_pinning}` — 1 if all of the container's CPUs sit on one NUMA node, else 0. `cpu_pinning` is `exclusive` when the kubelet assigned exclusive CPUs, else `shared`. GPUs are not yet considered.
+- `numacheck_container_numa_nodes{resource="cpu"}` — number of NUMA nodes the container's CPUs span.
+- `numacheck_container_memory_bytes{locality}` — container memory (`anon` + `file` from `memory.numa_stat`) on the NUMA nodes of its CPUs (`local`) and on other nodes (`remote`).
+- `numacheck_scan_errors_total{node, source}` — counter of failures by the data source that failed (`cri`, `cgroup`, `podresources`, `sysfs`). A node-wide failure fails the scan and keeps the previous snapshot; a failure for one container skips only that container. All four series are exported at 0 from startup.
 - `numacheck_last_successful_scan_timestamp_seconds{node}` — Unix time of the last successful scan; absent until the first one.
 
 On SIGTERM or SIGINT the agent stops scanning, drains in-flight HTTP requests for up to 10s, and exits 0.
