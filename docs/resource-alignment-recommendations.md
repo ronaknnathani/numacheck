@@ -8,8 +8,10 @@ covers CPU, memory, GPU, network, and devices allocated through Dynamic Resource
 Every proposal is a draft delta for a future version 2 of the agent's metric interface. Nothing here
 changes v1 or the deployment model.
 
-Two terms recur. **v1** is the metric set and flags documented in the README's `numacheck serve`
-section; **v2** is a future revision of that interface, which maintainers accept as a whole. The
+Two terms recur. **v1** is the agent's planned v1 metric set and flags, summarized in the baseline
+table below. Only the two self-health metrics ship today; the container metrics are specified but
+not yet implemented. **v2** is a future revision of that interface, which maintainers accept as a
+whole. The
 **deployment model** is how the agent runs today: no RBAC, `automountServiceAccountToken: false`,
 and read-only hostPaths.
 
@@ -20,8 +22,9 @@ The agent serves two audiences, and every proposal below is judged against their
 - **App owner:** is my container aligned, and if not, why?
 - **Fleet operator:** what fraction of workloads and nodes are misaligned, and where?
 
-v1 answers both for CPUs and NVIDIA device-plugin GPUs. Every container metric carries the common
-labels `node`, `namespace`, `pod`, `container`, and stays additive under `sum by`.
+As specified, v1 answers both for CPUs and NVIDIA device-plugin GPUs. Every container metric
+carries the common labels `node`, `namespace`, `pod`, `container`, and stays additive under
+`sum by`.
 
 | Metric | Type | Extra labels | Meaning |
 |---|---|---|---|
@@ -78,9 +81,9 @@ and each container still has exactly one value.
 **(e) Verdict: later.** Counting a container as `exclusive` when its pod has pod-level `cpu_ids`
 is a one-line semantics change. Pod-level `cpu_ids` intentionally overlaps the CPUs of containers
 that hold their own exclusive CPUs, so the rule treats every container in such a pod as
-`exclusive`. It isn't worth a v2 revision while the feature is default-off beta. DRA CPU pinning waits until upstream settles how a
-DRA CPU allocation declares itself exclusive. KEP-5517, which covers node-allocatable resources via
-DRA, is beta only in v1.38 [11].
+`exclusive`. It isn't worth a v2 revision while the feature is default-off beta. DRA CPU pinning
+waits until upstream settles how a DRA CPU allocation declares itself exclusive. KEP-5517, which
+covers node-allocatable resources via DRA, is beta only in v1.38 [11].
 
 ## Memory
 
@@ -119,8 +122,9 @@ advertised as exactly `nvidia.com/gpu`. Those containers look GPU-less, so `alig
 CPUs alone. Common cases:
 
 - NVIDIA's device plugin with the `mixed` MIG strategy advertises `nvidia.com/mig-<g>g.<mem>gb` [16].
-- AMD's ROCm plugin advertises `amd.com/gpu`, partition-specific names such as `amd.com/cpx_nps4`
-  under its `mixed` strategy, and product-specific names under its `product` strategy [17].
+- AMD's ROCm plugin advertises `amd.com/gpu`, partition names `amd.com/<compute>_<memory>` with
+  compute mode `spx`, `dpx`, `qpx`, or `cpx` (e.g. `amd.com/cpx_nps4`) under its `mixed`
+  strategy, and product-specific names under its `product` strategy [17].
 - Intel's plugin advertises `gpu.intel.com/i915` and `gpu.intel.com/xe` [18].
 
 All three plugins set `TopologyInfo` on their devices [17][19][20]. So PodResources
@@ -189,11 +193,11 @@ entries** [1], unlike `ContainerDevices.topology`. Locality lives in the device'
 attributes. Kubernetes standardizes `resource.kubernetes.io/pcieRoot` (v1.34),
 `resource.kubernetes.io/pciBusID` (v1.36), and `resource.kubernetes.io/numaNode` (v1.37, KEP-6072)
 [27][28][29]. Drivers may publish them but don't have to [27]. NVIDIA's DRA GPU driver publishes
-`pcieRoot`, `pciBusID`, and `numaNode` for full GPUs on its main branch [30]. It names devices `gpu-<minor>`
-[30], so the device name alone doesn't identify a PCI device. Whether a tagged release ships these
-attributes is **unverified**. DRA device metadata (KEP-5304, beta in v1.37) puts attributes in JSON
-files. But those files are mounted only into the consuming container, and only for drivers that opt
-in [31][32]. That makes them no source for a node agent.
+`pcieRoot`, `pciBusID`, and `numaNode` for full GPUs on its main branch [30]. It names devices
+`gpu-<minor>` [30], so the device name alone doesn't identify a PCI device. Whether a tagged release
+ships these attributes is **unverified**. DRA device metadata (KEP-5304, beta in v1.37) puts
+attributes in JSON files. But those files are mounted only into the consuming container, and only
+for drivers that opt in [31][32]. That makes them no source for a node agent.
 
 **(c) Privilege.** Joining `(driver, pool, device)` to a locality attribute needs the
 ResourceSlice from the API server, so it **changes the deployment model** and v1's data-source rule,
@@ -237,12 +241,12 @@ per-NUMA-node label is added. Every container metric stays additive under `sum b
 
 **Flag.** One new repeatable `serve` flag, `-device-class=<class>=<resource-name-pattern>`, with
 `<class>` in `gpu`\|`nic`. The default covers `nvidia.com/gpu`, `nvidia.com/mig-*`, `amd.com/gpu`,
-AMD's `mixed` partition names (`amd.com/cpx_*`, `amd.com/spx_*`), `gpu.intel.com/i915`, and
-`gpu.intel.com/xe` as `gpu`, and no `nic` patterns. It deliberately avoids `amd.com/*`, which would
-catch AMD Network Operator NICs (`amd.com/nic`, `amd.com/vnic`). AMD's `product` strategy names vary
-by product, so operators on that strategy add them. Any `-device-class` flag replaces the default
-set, so operators who add SR-IOV resource names restate the GPU patterns they need. A resource name
-that matches two classes is a startup error.
+AMD's `mixed` partition names (`amd.com/spx_*`, `amd.com/dpx_*`, `amd.com/qpx_*`,
+`amd.com/cpx_*`), `gpu.intel.com/i915`, and `gpu.intel.com/xe` as `gpu`, and no `nic` patterns.
+It deliberately avoids `amd.com/*`, which would catch AMD Network Operator NICs (`amd.com/nic`,
+`amd.com/vnic`). AMD's `product` strategy names vary by product, so operators on that strategy add
+them. Any `-device-class` flag replaces the default set, so operators who add SR-IOV resource names
+restate the GPU patterns they need. A resource name that matches two classes is a startup error.
 
 **Deployment.** No change to the deployment model for the recommended items. The DRA item, when
 opened, needs the ResourceSlice RBAC delta described in the DRA section.
